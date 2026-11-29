@@ -1,7 +1,9 @@
+import json
 import os
 import smtplib
 import sqlite3
 import threading
+import urllib.request
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from flask import Flask, jsonify, render_template, request, Response
@@ -14,6 +16,11 @@ DB_PATH = os.path.join(BASE_DIR, "political_leads.db")
 
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "akshitkumarsaxena3@gmail.com")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "ascollab-admin-2026")
+SYNC_API_KEY = os.environ.get("SYNC_API_KEY", "ascollab_master_sync_key_2026")
+ASCOLLAB_SYNC_URLS = [
+    "https://ascollab.in/api/sync/growth-inquiry",
+    "https://as-collab-brand-portal.onrender.com/api/sync/growth-inquiry",
+]
 
 
 def init_db():
@@ -66,6 +73,40 @@ def _send_email_async(lead):
         pass
 
 
+def _sync_to_ascollab_admin(lead):
+    payload = json.dumps(
+        {
+            "sync_key": SYNC_API_KEY,
+            "brand_name": f"[POLITICAL] {lead['cand_name']} — {lead['constituency']}",
+            "contact_name": lead["cand_name"],
+            "contact_email": "",
+            "contact_phone": lead["phone"],
+            "website_url": "https://poll.ascollab.in",
+            "niche": "Political Campaign",
+            "sub_category": lead["election_type"],
+            "primary_marketplace": lead["selected_package"] or "Custom Political Plan",
+            "notes": f"Constituency: {lead['constituency']} | Services: {lead['selected_services'] or '-'} | Notes: {lead['notes'] or '-'}",
+            "status": "New Political Lead",
+            "payment_status": "NDA Consultation",
+            "payment_amount": 0,
+        }
+    ).encode("utf-8")
+
+    for sync_url in ASCOLLAB_SYNC_URLS:
+        try:
+            req = urllib.request.Request(
+                sync_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "X-Sync-Key": SYNC_API_KEY},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    break
+        except Exception:
+            continue
+
+
 def save_inquiry(data):
     cand_name = (data.get("cand_name") or "").strip()
     constituency = (data.get("constituency") or "").strip()
@@ -110,6 +151,7 @@ def save_inquiry(data):
         "created_at": created_at,
     }
     threading.Thread(target=_send_email_async, args=(lead,), daemon=True).start()
+    threading.Thread(target=_sync_to_ascollab_admin, args=(lead,), daemon=True).start()
 
     return (
         True,
@@ -134,6 +176,7 @@ def api_inquiry():
     return jsonify({"ok": ok, "message": msg, "lead": lead}), (200 if ok else 400)
 
 
+@app.route("/admin", methods=["GET", "POST"])
 @app.route("/admin/leads", methods=["GET", "POST"])
 def admin_leads():
     key = request.args.get("key") or request.form.get("key") or ""
